@@ -1,20 +1,24 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/utils/time_format.dart';
 import '../../camera/crop_screen.dart';
 import '../../drawing/domain/drawing.dart';
 import '../../drawing/presentation/drawing_screen.dart';
+import '../../drawing/presentation/widgets/canvas_item_view.dart' show measureTextItem;
 import '../../notes/domain/note_block.dart';
 import '../../notes/presentation/widgets/text_block_view.dart';
 import '../../settings/settings.dart';
+import '../application/video_sheet.dart';
 import '../data/video_backend.dart';
 import '../../../core/screen_capture.dart';
 import '../../../core/platform_info.dart';
-import 'package:flutter/services.dart';
 import '../application/video_transcript.dart';
 import '../../recording/application/transcript_tools.dart' show transcriptParagraphs;
 import '../../transcription/domain/transcript_segment.dart';
@@ -58,6 +62,8 @@ class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with Single
   int? _aTypingAtMs;
   bool _capturing = false;
   bool _creating = false;
+  bool _savingToSheet = false;
+  String? _selectedSheetPath;
 
   String get _prefKey => 'video.apuntes.${widget.videoPath.hashCode}';
 
@@ -368,6 +374,80 @@ class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with Single
     _creating = false;
   }
 
+  Future<Size?> _imageSize(String path) async {
+    final file = File(path);
+    if (!await file.exists()) return null;
+    try {
+      final buffer = await ui.ImmutableBuffer.fromFilePath(path);
+      final desc = await ui.ImageDescriptor.encoded(buffer);
+      final size = Size(desc.width.toDouble(), desc.height.toDouble());
+      desc.dispose();
+      buffer.dispose();
+      return size;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// En escritorio: guarda Apuntes, Notas y capturas en una hoja para dibujar
+  /// o editar encima.
+  Future<void> _saveToSheet() async {
+    if (_savingToSheet) return;
+    final blocks = ref.read(blocksProvider(widget.noteId)).valueOrNull ?? const <NoteBlock>[];
+    final apuntesText = _apuntes(blocks)?.text;
+    final items = _itemsForThisVideo(blocks);
+    final hasApuntes = apuntesText != null && apuntesText.trim().isNotEmpty;
+    if (!hasApuntes && items.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Todavía no hay apuntes, notas ni capturas para guardar en una hoja.'),
+      ));
+      return;
+    }
+    setState(() => _savingToSheet = true);
+    try {
+      final rawTitle = ref.read(noteProvider(widget.noteId)).valueOrNull?.title.trim() ?? '';
+      final storage = ref.read(fileStorageProvider);
+      final store = ref.read(drawingStoreProvider);
+      final repo = ref.read(notesRepositoryProvider);
+      final pages = await videoNotesToPages(
+        title: rawTitle.isNotEmpty ? rawTitle : 'Apuntes del video',
+        apuntesText: apuntesText,
+        entries: [
+          for (final it in items)
+            VideoSheetEntry(atMs: it.atMs, text: it.text, imagePath: it.imagePath),
+        ],
+        measure: measureTextItem,
+        imageSize: _imageSize,
+        copyImage: (p) async =>
+            File(p).existsSync() ? storage.importFile(p, folder: 'images') : p,
+      );
+      String? first;
+      for (final page in pages) {
+        final path = await storage.newDrawingPath();
+        await store.save(path, page);
+        await repo.addDrawingBlock(widget.noteId, path);
+        first ??= path;
+      }
+      if (!mounted || first == null) return;
+      final firstPath = first;
+      setState(() => _selectedSheetPath = firstPath);
+      _tabs.animateTo(3);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(
+          '${pages.length} ${pages.length == 1 ? 'hoja guardada' : 'hojas guardadas'} con tus apuntes ✓',
+        ),
+        action: SnackBarAction(
+          label: 'Pantalla completa',
+          onPressed: () {
+            if (mounted) context.push('/notes/${widget.noteId}/drawing', extra: firstPath);
+          },
+        ),
+      ));
+    } finally {
+      if (mounted) setState(() => _savingToSheet = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final blocks = ref.watch(blocksProvider(widget.noteId)).valueOrNull ?? const <NoteBlock>[];
@@ -377,7 +457,8 @@ class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with Single
     final sheets = blocks.whereType<DrawingBlock>().toList();
     final firstIsCover = sheets.isNotEmpty &&
         ref.watch(drawingFileProvider(sheets.first.path)).valueOrNull?.paper.template == PaperTemplate.cover;
-    final sheet = firstIsCover && sheets.length > 1 ? sheets[1] : sheets.firstOrNull;
+    final defaultSheet = firstIsCover && sheets.length > 1 ? sheets[1] : sheets.firstOrNull;
+    final sheetPath = _selectedSheetPath ?? defaultSheet?.path;
     final onSheet = _tabs.index == 3;
 
     final videoView = AspectRatio(
@@ -480,7 +561,7 @@ class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with Single
           );
     final apuntesTab = Column(children: [Expanded(child: apuntesBody), apuntesComposer]);
 
-    final sheetTab = sheet == null
+    final sheetTab = sheetPath == null
         ? Center(
             child: FilledButton.icon(
               onPressed: _createSheet,
@@ -488,7 +569,7 @@ class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with Single
               label: const Text('Crear hoja para escribir a mano'),
             ),
           )
-        : DrawingScreen(key: ValueKey(sheet.path), noteId: widget.noteId, path: sheet.path, embedded: true);
+        : DrawingScreen(key: ValueKey(sheetPath), noteId: widget.noteId, path: sheetPath, embedded: true);
 
     final panel = Column(
       children: [
@@ -527,6 +608,18 @@ class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with Single
       appBar: AppBar(
         title: const Text('Video + notas'),
         actions: [
+          if (isDesktop)
+            TextButton.icon(
+              onPressed: _savingToSheet ? null : _saveToSheet,
+              icon: _savingToSheet
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.note_add_outlined),
+              label: const Text('Guardar en hoja'),
+            ),
           IconButton(
             tooltip: _pauseOnType ? 'Se pausa al escribir (toca para que siga)' : 'Sigue al escribir (toca para pausar)',
             icon: Icon(_pauseOnType ? Icons.pause_circle_outline : Icons.play_circle_outline),
