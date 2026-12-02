@@ -18,8 +18,11 @@ class LiveTranscription {
 /// una API en la nube sin tocar el resto de la app.
 /// Error con un mensaje para mostrar tal cual.
 class TranscriptionException implements Exception {
-  TranscriptionException(this.message);
+  TranscriptionException(this.message, {this.badKey = false});
   final String message;
+
+  /// True cuando la clave de API fue rechazada (para no ocultarlo con otros errores).
+  final bool badKey;
 
   @override
   String toString() => message;

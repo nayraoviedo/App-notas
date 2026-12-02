@@ -19,6 +19,7 @@ import '../../core/google_auth.dart';
 import '../../core/platform_info.dart';
 import '../planner/data/calendar_sync.dart';
 import '../planner/presentation/planner_screen.dart';
+import '../transcription/data/groq_transcription.dart' show testGeminiKey, testGroqKey;
 import '../../core/widgets/doodle_icon.dart';
 
 class SettingsScreen extends ConsumerWidget {
@@ -371,6 +372,7 @@ class _ApiKeyTile extends ConsumerStatefulWidget {
 
 class _ApiKeyTileState extends ConsumerState<_ApiKeyTile> {
   bool? _hasKey;
+  bool _testing = false;
 
   @override
   void initState() {
@@ -383,13 +385,54 @@ class _ApiKeyTileState extends ConsumerState<_ApiKeyTile> {
     if (mounted) setState(() => _hasKey = k != null && k.isNotEmpty);
   }
 
+  Future<void> _testKey() async {
+    if (_testing) return;
+    setState(() => _testing = true);
+    try {
+      final key = (await ref.read(apiKeysProvider).read(widget.provider) ?? '').trim();
+      if (key.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No hay clave guardada todavía.')),
+          );
+        }
+        return;
+      }
+      final model = ref.read(settingsProvider).geminiModel;
+      final msg = widget.provider == AiProvider.gemini
+          ? await testGeminiKey(apiKey: key, model: model)
+          : await testGroqKey(apiKey: key);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(duration: const Duration(seconds: 6), content: Text('$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListTile(
       leading: const Icon(Icons.key_outlined),
       title: Text('Clave de ${widget.provider.label}'),
       subtitle: Text(_hasKey == true ? 'Guardada ✓' : widget.help),
-      trailing: const Icon(Icons.chevron_right),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_hasKey == true)
+            TextButton(
+              onPressed: _testing ? null : _testKey,
+              child: Text(_testing ? 'Probando…' : 'Probar'),
+            ),
+          const Icon(Icons.chevron_right),
+        ],
+      ),
       onTap: () async {
         final c = TextEditingController();
         final value = await showDialog<String>(

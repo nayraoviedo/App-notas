@@ -13,16 +13,24 @@ import 'yt_dlp.dart';
 /// ¿Es un enlace de YouTube (youtube.com, youtu.be, shorts…)?
 bool isYoutubeUrl(String source) => YoutubePlayerController.convertUrlToId(source) != null;
 
+/// Convierte enlaces cortos/móviles de YouTube a su enlace estándar.
+String canonicalYoutubeUrl(String source) {
+  final id = YoutubePlayerController.convertUrlToId(source);
+  return id == null ? source : 'https://www.youtube.com/watch?v=$id';
+}
+
 /// ¿Es un enlace web (YouTube o video directo .mp4, .m3u8…)?
 bool isWebUrl(String source) =>
     source.startsWith('http://') || source.startsWith('https://');
 
 /// Reproductor de video con lo que necesita la pantalla de notas.
 abstract class VideoBackend {
-  factory VideoBackend.forSource(String source) =>
+  factory VideoBackend.forSource(String source, {int? initialMaxHeight = 720}) =>
       // En la compu no hay WebView: YouTube se abre con el reproductor propio
       // (necesita yt-dlp instalado para enlaces de YouTube).
-      isYoutubeUrl(source) && isPhone ? YoutubeBackend(source) : MediaKitBackend(source);
+      isYoutubeUrl(source) && isPhone
+          ? YoutubeBackend(source)
+          : MediaKitBackend(source, initialMaxHeight: initialMaxHeight);
 
   Widget view();
   Future<void> open({int startMs = 0});
@@ -40,8 +48,11 @@ abstract class VideoBackend {
 
 /// Videos guardados en el teléfono o enlaces directos (mp4, m3u8…).
 class MediaKitBackend implements VideoBackend {
-  MediaKitBackend(this.source);
+  MediaKitBackend(this.source, {int? initialMaxHeight = 720}) : _maxHeight = initialMaxHeight;
   final String source;
+  int? _maxHeight;
+  YtStream? _ytStream;
+  YtSubtitle? _activeSubtitle;
   late final Player _player = Player();
   // En Linux el dibujo del video con la tarjeta gráfica deja la pantalla en
   // negro en varias compus (sobre todo con drivers o procesadores antiguos).
@@ -56,6 +67,11 @@ class MediaKitBackend implements VideoBackend {
 
   /// Para avisar si el reproductor no puede abrir o mostrar el video.
   void Function(String message)? onError;
+
+  List<int> get availableHeights => _ytStream?.heights ?? const [];
+  int? get currentMaxHeight => _maxHeight;
+  List<YtSubtitle> get availableSubtitles => _ytStream?.subtitles ?? const [];
+  YtSubtitle? get activeSubtitle => _activeSubtitle;
 
   @override
   Widget view() => Video(controller: _video);
@@ -72,10 +88,15 @@ class MediaKitBackend implements VideoBackend {
       await Future<void>.delayed(const Duration(seconds: 4));
       if ((_player.state.width ?? 0) == 0) onError?.call(e);
     });
+    await _openMedia(startMs: startMs);
+  }
+
+  Future<void> _openMedia({int startMs = 0, bool keepSubtitle = false}) async {
     final Media media;
     String? audioUrl;
     if (isYoutubeUrl(source)) {
-      final d = await YtDlp.directUrl(source, onStatus: onStatus);
+      final d = await YtDlp.directUrl(source, maxHeight: _maxHeight, onStatus: onStatus);
+      _ytStream = d;
       media = Media(d.url, httpHeaders: d.headers);
       audioUrl = d.audioUrl;
     } else {
@@ -101,7 +122,38 @@ class MediaKitBackend implements VideoBackend {
           .timeout(const Duration(seconds: 8), onTimeout: () => Duration.zero);
       await _player.seek(Duration(milliseconds: startMs));
     }
+    if (keepSubtitle && _activeSubtitle != null) {
+      try {
+        await setSubtitle(_activeSubtitle);
+      } catch (_) {}
+    }
     await _player.play();
+  }
+
+  /// Cambia la calidad máxima (p. ej. 720, 1080 o null para máxima) y
+  /// reanuda en el mismo minuto.
+  Future<void> setQuality(int? maxHeight) async {
+    final pos = await positionMs();
+    _maxHeight = maxHeight;
+    await _openMedia(startMs: pos, keepSubtitle: true);
+  }
+
+  /// Activa o desactiva subtítulos sobre el video (null = apagados).
+  Future<void> setSubtitle(YtSubtitle? sub) async {
+    if (sub == null) {
+      _activeSubtitle = null;
+      await _player.setSubtitleTrack(SubtitleTrack.no());
+      return;
+    }
+    final vtt = await YtDlp.fetchSubtitleVtt(
+      sub,
+      headers: _ytStream?.headers,
+      videoUrl: source,
+    );
+    _activeSubtitle = sub;
+    await _player.setSubtitleTrack(
+      SubtitleTrack.data(vtt, title: sub.label, language: sub.lang),
+    );
   }
 
   @override

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/files/app_dirs.dart';
+import '../../../core/platform_info.dart';
 import '../../../core/providers.dart';
 import '../../recording/application/audio_tools.dart';
 import '../../settings/settings.dart';
@@ -14,6 +15,7 @@ import '../../transcription/data/groq_transcription.dart';
 import '../../transcription/domain/transcript_segment.dart';
 import '../../transcription/domain/transcription_service.dart';
 import '../data/video_backend.dart';
+import '../data/yt_dlp.dart';
 
 /// Transcripción de un video (se guarda en un archivo por video).
 ///
@@ -58,13 +60,32 @@ class VideoTranscripts {
     final lang = settings.language;
     List<TranscriptSegment> segs;
     if (isYoutubeUrl(source)) {
+      final canonical = canonicalYoutubeUrl(source);
       final key = (await ref.read(apiKeysProvider).read(AiProvider.gemini) ?? '').trim();
       if (key.isEmpty) {
-        throw TranscriptionException('Para transcribir videos de YouTube pon tu clave de Gemini en Ajustes '
-            '(es gratis en aistudio.google.com).');
+        if (isDesktop) {
+          segs = await _tryDesktopSubtitles(canonical, lang, onStatus);
+          if (segs.isEmpty) {
+            throw TranscriptionException(
+              'No se encontraron subtítulos en YouTube. Para transcribir con IA pon tu clave de Gemini en Ajustes '
+              '(es gratis en aistudio.google.com).',
+            );
+          }
+        } else {
+          throw TranscriptionException('Para transcribir videos de YouTube pon tu clave de Gemini en Ajustes '
+              '(es gratis en aistudio.google.com).');
+        }
+      } else {
+        onStatus?.call('Gemini está escuchando el video de YouTube… (puede tardar unos minutos)');
+        try {
+          segs = await GeminiTranscriber(apiKey: key, model: settings.geminiModel)
+              .transcribe(canonical, lang: lang);
+        } on TranscriptionException catch (e) {
+          if (e.badKey || !isDesktop) rethrow;
+          segs = await _tryDesktopSubtitles(canonical, lang, onStatus);
+          if (segs.isEmpty) rethrow;
+        }
       }
-      onStatus?.call('Gemini está escuchando el video de YouTube… (puede tardar unos minutos)');
-      segs = await GeminiTranscriber(apiKey: key, model: settings.geminiModel).transcribe(source, lang: lang);
     } else {
       onStatus?.call('Sacando el audio del video…');
       final wav = p.join((await getTemporaryDirectory()).path, 'video_${DateTime.now().millisecondsSinceEpoch}.wav');
@@ -86,5 +107,20 @@ class VideoTranscripts {
     if (segs.isEmpty) throw TranscriptionException('No se escuchó voz en este video.');
     await _save(source, segs);
     return segs;
+  }
+
+  static Future<List<TranscriptSegment>> _tryDesktopSubtitles(
+    String url,
+    String lang,
+    void Function(String status)? onStatus,
+  ) async {
+    onStatus?.call('Buscando subtítulos del video en YouTube…');
+    try {
+      final prefs = [if (lang != 'auto') lang, 'es', 'en'];
+      final vtt = await YtDlp.downloadBestSubtitleVtt(url, preferredLangs: prefs);
+      return vtt == null ? const [] : parseVttSegments(vtt);
+    } catch (_) {
+      return const [];
+    }
   }
 }

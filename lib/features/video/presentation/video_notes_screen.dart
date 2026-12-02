@@ -17,6 +17,7 @@ import '../../notes/presentation/widgets/text_block_view.dart';
 import '../../settings/settings.dart';
 import '../application/video_sheet.dart';
 import '../data/video_backend.dart';
+import '../data/yt_dlp.dart';
 import '../../../core/screen_capture.dart';
 import '../../../core/platform_info.dart';
 import '../application/video_transcript.dart';
@@ -51,7 +52,18 @@ class VideoNotesScreen extends ConsumerStatefulWidget {
 }
 
 class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with SingleTickerProviderStateMixin {
-  late final VideoBackend _player = VideoBackend.forSource(widget.videoPath);
+  static const _ytQualityPref = 'video.ytMaxHeight';
+
+  int? _savedYtMaxHeight() {
+    final v = ref.read(sharedPreferencesProvider).getInt(_ytQualityPref);
+    if (v == null) return 720;
+    return v < 0 ? null : v;
+  }
+
+  late final VideoBackend _player = VideoBackend.forSource(
+    widget.videoPath,
+    initialMaxHeight: _savedYtMaxHeight(),
+  );
   late final _tabs = TabController(length: 4, vsync: this)..addListener(() => setState(() {}));
   final _text = TextEditingController();
   final _focus = FocusNode();
@@ -374,6 +386,45 @@ class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with Single
     _creating = false;
   }
 
+  Future<void> _changeQuality(MediaKitBackend p, int choice) async {
+    final maxH = choice < 0 ? null : choice;
+    await ref.read(sharedPreferencesProvider).setInt(_ytQualityPref, choice);
+    if (!mounted) return;
+    setState(() => _loading = maxH == null ? 'Cargando máxima calidad…' : 'Cambiando a ${maxH}p…');
+    try {
+      await p.setQuality(maxH);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = null);
+    }
+  }
+
+  Future<void> _changeSubtitle(MediaKitBackend p, YtSubtitle? sub) async {
+    try {
+      await p.setSubtitle(sub);
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text(sub == null ? 'Subtítulos desactivados' : 'Subtítulos: ${sub.label}'),
+          ));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))),
+        );
+      }
+    }
+  }
+
   Future<Size?> _imageSize(String path) async {
     final file = File(path);
     if (!await file.exists()) return null;
@@ -608,6 +659,10 @@ class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with Single
       appBar: AppBar(
         title: const Text('Video + notas'),
         actions: [
+          if (isDesktop && _player is MediaKitBackend && isYoutubeUrl(widget.videoPath)) ...[
+            _youtubeQualityButton(_player),
+            _youtubeSubtitlesButton(_player),
+          ],
           if (isDesktop)
             TextButton.icon(
               onPressed: _savingToSheet ? null : _saveToSheet,
@@ -649,6 +704,81 @@ class _VideoNotesScreenState extends ConsumerState<VideoNotesScreen> with Single
               : Column(children: [videoView, Expanded(child: panel)]),
         ),
       ),
+    );
+  }
+
+  Widget _youtubeQualityButton(MediaKitBackend p) {
+    final current = p.currentMaxHeight;
+    final heights = p.availableHeights.isNotEmpty ? p.availableHeights.reversed : const [1080, 720, 480, 360];
+    return PopupMenuButton<int>(
+      tooltip: 'Calidad del video',
+      enabled: _loading == null,
+      onSelected: (v) => _changeQuality(p, v),
+      itemBuilder: (context) => [
+        PopupMenuItem<int>(
+          value: -1,
+          child: Row(children: [
+            Icon(current == null ? Icons.check : Icons.hd_outlined, size: 18),
+            const SizedBox(width: 8),
+            const Text('Máxima'),
+          ]),
+        ),
+        for (final h in heights)
+          PopupMenuItem<int>(
+            value: h,
+            child: Row(children: [
+              Icon(current == h ? Icons.check : Icons.tune, size: 18),
+              const SizedBox(width: 8),
+              Text('${h}p'),
+            ]),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.high_quality_outlined, size: 20),
+          const SizedBox(width: 4),
+          Text(current == null ? 'Máx' : '${current}p'),
+        ]),
+      ),
+    );
+  }
+
+  Widget _youtubeSubtitlesButton(MediaKitBackend p) {
+    final subs = p.availableSubtitles;
+    final active = p.activeSubtitle;
+    return PopupMenuButton<int>(
+      tooltip: 'Subtítulos del video',
+      icon: Icon(active != null ? Icons.subtitles : Icons.subtitles_outlined),
+      onSelected: (idx) => _changeSubtitle(p, idx < 0 ? null : subs[idx]),
+      itemBuilder: (context) => [
+        PopupMenuItem<int>(
+          value: -1,
+          child: Row(children: [
+            Icon(active == null ? Icons.check : Icons.subtitles_off_outlined, size: 18),
+            const SizedBox(width: 8),
+            const Text('Desactivados'),
+          ]),
+        ),
+        if (subs.isEmpty)
+          const PopupMenuItem<int>(
+            enabled: false,
+            value: -2,
+            child: Text('Sin subtítulos disponibles'),
+          ),
+        for (var i = 0; i < subs.length; i++)
+          PopupMenuItem<int>(
+            value: i,
+            child: Row(children: [
+              Icon(active?.lang == subs[i].lang && active?.auto == subs[i].auto
+                  ? Icons.check
+                  : Icons.closed_caption_outlined,
+                  size: 18),
+              const SizedBox(width: 8),
+              Text(subs[i].label),
+            ]),
+          ),
+      ],
     );
   }
 

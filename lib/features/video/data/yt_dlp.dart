@@ -6,8 +6,31 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../transcription/domain/transcript_segment.dart';
+
+/// Pista de subtítulos de YouTube disponible para mostrar o transcribir.
+class YtSubtitle {
+  const YtSubtitle({
+    required this.lang,
+    required this.label,
+    required this.url,
+    this.auto = false,
+  });
+
+  final String lang;
+  final String label;
+  final String url;
+  final bool auto;
+}
+
 /// Enlace directo de un video de YouTube para el reproductor propio.
-typedef YtStream = ({String url, Map<String, String> headers, String? audioUrl});
+typedef YtStream = ({
+  String url,
+  Map<String, String> headers,
+  String? audioUrl,
+  List<int> heights,
+  List<YtSubtitle> subtitles,
+});
 
 /// En la compu no hay reproductor de YouTube incrustado: se usa yt-dlp
 /// (programa libre) para obtener el enlace directo del video y se reproduce
@@ -121,15 +144,23 @@ class YtDlp {
   static bool? _node;
   static Future<bool> _hasNode() async => _node ??= await _runs('node', ['--version']);
 
-  /// Enlace directo (hasta 720p) de un video de YouTube, con los encabezados
-  /// que YouTube pide para entregarlo. Si YouTube solo da video y sonido por
-  /// separado, [YtStream.audioUrl] trae el sonido.
-  static Future<YtStream> directUrl(String url, {void Function(String)? onStatus}) async {
+  /// Enlace directo (hasta [maxHeight]p, o máxima calidad si es null) de un
+  /// video de YouTube, con los encabezados que YouTube pide para entregarlo.
+  /// Si YouTube solo da video y sonido por separado, [YtStream.audioUrl] trae
+  /// el sonido. También devuelve las calidades y subtítulos disponibles.
+  static Future<YtStream> directUrl(
+    String url, {
+    int? maxHeight = 720,
+    void Function(String)? onStatus,
+  }) async {
     final cmd = await _ensure(onStatus);
     final deno = await _ensureDeno(onStatus);
     // Node solo si de verdad está instalado (pasarlo sin tenerlo no ayuda).
     final node = deno == null && await _hasNode();
     onStatus?.call('Cargando el video de YouTube…');
+    final format = maxHeight == null
+        ? 'bv*+ba/b'
+        : 'b[acodec!=none][vcodec!=none][height<=$maxHeight]/bv*[height<=$maxHeight]+ba/b/bv*+ba';
     final r = await Process.run(cmd.first, [
       ...cmd.skip(1),
       if (deno != null) ...['--js-runtimes', 'deno:$deno'],
@@ -137,7 +168,7 @@ class YtDlp {
       '--no-playlist',
       '--no-warnings',
       '-f',
-      'b[acodec!=none][vcodec!=none][height<=720]/bv*[height<=720]+ba/b/bv*+ba',
+      format,
       '-j',
       url,
     ]).timeout(const Duration(seconds: 120));
@@ -199,6 +230,241 @@ class YtDlp {
         for (final e in rawHeaders.entries)
           if (e.value != null) '${e.key}': '${e.value}',
     };
-    return (url: video, headers: headers, audioUrl: audio);
+    return (
+      url: video,
+      headers: headers,
+      audioUrl: audio,
+      heights: parseYtHeights(info!),
+      subtitles: parseYtSubtitles(info),
+    );
   }
+
+  /// Descarga el archivo WebVTT de un subtítulo. Si YouTube rechaza el enlace
+  /// directo, intenta bajarlo con yt-dlp cuando se pasa [videoUrl].
+  static Future<String> fetchSubtitleVtt(
+    YtSubtitle sub, {
+    Map<String, String>? headers,
+    String? videoUrl,
+  }) async {
+    try {
+      final res = await http
+          .get(Uri.parse(sub.url), headers: headers)
+          .timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        final body = utf8.decode(res.bodyBytes);
+        if (body.trim().isNotEmpty) return body;
+      }
+    } catch (_) {}
+    if (videoUrl != null) {
+      final vtt = await downloadBestSubtitleVtt(videoUrl, preferredLangs: [sub.lang]);
+      if (vtt != null && vtt.trim().isNotEmpty) return vtt;
+    }
+    throw Exception('YouTube no dejó descargar los subtítulos ahora.');
+  }
+
+  /// Baja los mejores subtítulos disponibles (manuales o automáticos) en VTT.
+  static Future<String?> downloadBestSubtitleVtt(
+    String url, {
+    List<String> preferredLangs = const ['es', 'en'],
+  }) async {
+    final cmd = await _ensure(null);
+    final deno = await _ensureDeno(null);
+    final node = deno == null && await _hasNode();
+    final langs = <String>{
+      for (final l in preferredLangs) ...[l, '$l-*'],
+    }.join(',');
+    final temp = await Directory.systemTemp.createTemp('kumo_subs_');
+    try {
+      await Process.run(cmd.first, [
+        ...cmd.skip(1),
+        if (deno != null) ...['--js-runtimes', 'deno:$deno'],
+        if (node) ...['--js-runtimes', 'node'],
+        '--no-playlist',
+        '--no-warnings',
+        '--skip-download',
+        '--write-subs',
+        '--write-auto-subs',
+        '--sub-langs',
+        langs,
+        '--sub-format',
+        'vtt',
+        '-o',
+        p.join(temp.path, 'sub.%(ext)s'),
+        url,
+      ]).timeout(const Duration(seconds: 60));
+
+      final files = temp
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.toLowerCase().endsWith('.vtt'))
+          .toList();
+      if (files.isEmpty) return null;
+      files.sort((a, b) {
+        int rank(File f) {
+          final name = p.basename(f.path).toLowerCase();
+          for (var i = 0; i < preferredLangs.length; i++) {
+            final l = preferredLangs[i].toLowerCase();
+            if (name.contains('.$l.') || name.contains('.$l-')) return i;
+          }
+          return preferredLangs.length;
+        }
+        return rank(a).compareTo(rank(b));
+      });
+      return await files.first.readAsString();
+    } finally {
+      try {
+        await temp.delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+}
+
+/// Alturas de video disponibles (ordenadas de menor a mayor), p. ej. [360, 720, 1080].
+List<int> parseYtHeights(Map<String, dynamic> info) {
+  final formats = info['formats'];
+  if (formats is! List) return const [];
+  final set = <int>{};
+  for (final f in formats.whereType<Map>()) {
+    if (f['vcodec'] == 'none') continue;
+    final h = f['height'];
+    if (h is num && h >= 144) set.add(h.round());
+  }
+  final out = set.toList()..sort();
+  return out;
+}
+
+const _subLangNames = {
+  'es': 'Español',
+  'en': 'Inglés',
+  'pt': 'Portugués',
+  'fr': 'Francés',
+  'de': 'Alemán',
+  'it': 'Italiano',
+  'ja': 'Japonés',
+  'ko': 'Coreano',
+  'zh': 'Chino',
+  'zh-hans': 'Chino',
+  'zh-hant': 'Chino trad.',
+};
+
+const _commonAutoLangs = {'es', 'en', 'pt', 'fr', 'de', 'it', 'ja', 'ko', 'zh-hans', 'zh-hant'};
+
+/// Pistas de subtítulos VTT en [info] (primero manuales, luego automáticos útiles).
+List<YtSubtitle> parseYtSubtitles(Map<String, dynamic> info) {
+  String? pickVttUrl(Object? entries) {
+    if (entries is! List) return null;
+    for (final e in entries.whereType<Map>()) {
+      if (e['ext'] == 'vtt' && e['url'] is String) return e['url'] as String;
+    }
+    return null;
+  }
+
+  String labelFor(String lang, {required bool auto}) {
+    final clean = lang.replaceFirst(RegExp(r'-orig$'), '').toLowerCase();
+    final base = clean.split('-').first;
+    final name = _subLangNames[clean] ?? _subLangNames[base] ?? clean.toUpperCase();
+    return auto ? '$name (auto)' : name;
+  }
+
+  final out = <YtSubtitle>[];
+  final seen = <String>{};
+
+  final manual = info['subtitles'];
+  if (manual is Map) {
+    for (final entry in manual.entries) {
+      final lang = '${entry.key}';
+      if (lang == 'live_chat') continue;
+      final url = pickVttUrl(entry.value);
+      if (url == null) continue;
+      seen.add(lang.toLowerCase());
+      out.add(YtSubtitle(lang: lang, label: labelFor(lang, auto: false), url: url));
+    }
+  }
+
+  final videoLang = (info['language'] as String?)?.toLowerCase();
+  final autoMap = info['automatic_captions'];
+  if (autoMap is Map) {
+    for (final entry in autoMap.entries) {
+      final lang = '${entry.key}';
+      final lower = lang.toLowerCase();
+      final isOrig = lower.endsWith('-orig') || (videoLang != null && lower == videoLang);
+      if (!isOrig && !_commonAutoLangs.contains(lower)) continue;
+      final baseClean = lower.replaceFirst(RegExp(r'-orig$'), '');
+      if (seen.contains(baseClean)) continue;
+      final url = pickVttUrl(entry.value);
+      if (url == null) continue;
+      seen.add(baseClean);
+      out.add(YtSubtitle(lang: lang, label: labelFor(lang, auto: true), url: url, auto: true));
+    }
+  }
+
+  int priority(YtSubtitle s) {
+    final l = s.lang.toLowerCase();
+    final base = s.auto ? 10 : 0;
+    if (l.startsWith('es')) return base;
+    if (l.startsWith('en')) return base + 1;
+    return base + 2;
+  }
+
+  out.sort((a, b) {
+    final c = priority(a).compareTo(priority(b));
+    return c != 0 ? c : a.label.compareTo(b.label);
+  });
+  return out;
+}
+
+/// Convierte un archivo WebVTT (incluidos subtítulos automáticos de YouTube)
+/// en segmentos con tiempos sin repetir líneas superpuestas.
+List<TranscriptSegment> parseVttSegments(String vtt) {
+  final lines = vtt.replaceAll('\r\n', '\n').split('\n');
+  final timeRe = RegExp(
+    r'^(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s+-->\s+(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})',
+  );
+  int toMs(String? h, String m, String s, String ms) =>
+      ((int.tryParse(h ?? '0') ?? 0) * 3600 + int.parse(m) * 60 + int.parse(s)) * 1000 +
+      int.parse(ms);
+
+  String cleanLine(String raw) => raw
+      .replaceAll(RegExp(r'<[^>]+>'), '')
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  final out = <TranscriptSegment>[];
+  String? lastLine;
+  var i = 0;
+  while (i < lines.length) {
+    final m = timeRe.firstMatch(lines[i].trim());
+    if (m == null) {
+      i++;
+      continue;
+    }
+    final start = toMs(m.group(1), m.group(2)!, m.group(3)!, m.group(4)!);
+    final end = toMs(m.group(5), m.group(6)!, m.group(7)!, m.group(8)!);
+    i++;
+    final cueLines = <String>[];
+    while (i < lines.length && lines[i].trim().isNotEmpty) {
+      final cleaned = cleanLine(lines[i]);
+      if (cleaned.isNotEmpty) cueLines.add(cleaned);
+      i++;
+    }
+    if (cueLines.isEmpty) continue;
+    // YouTube repite la última línea del bloque anterior al principio del nuevo.
+    if (lastLine != null && cueLines.length > 1 && cueLines.first == lastLine) {
+      cueLines.removeAt(0);
+    } else if (lastLine != null && cueLines.length == 1 && cueLines.first == lastLine) {
+      continue;
+    }
+    lastLine = cueLines.last;
+    final text = cueLines.join(' ').trim();
+    if (text.isEmpty) continue;
+    if (out.isNotEmpty && out.last.text == text && end <= start + 150) continue;
+    out.add(TranscriptSegment(startMs: start, endMs: end > start ? end : start + 1000, text: text));
+  }
+  return out;
 }
