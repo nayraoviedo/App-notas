@@ -156,17 +156,18 @@ class GeminiTranscriber {
     } on SocketException {
       throw TranscriptionException('Sin conexión para transcribir con Gemini.');
     }
-    if (res.statusCode == 400 || res.statusCode == 403) {
-      throw TranscriptionException('La clave de Gemini no es válida o el modelo no acepta audio. Revisa Ajustes.');
-    }
-    if (res.statusCode == 429) {
-      throw TranscriptionException('Gemini también llegó a su límite gratis. Intenta en un rato.');
-    }
     if (res.statusCode != 200) {
-      throw TranscriptionException('Gemini respondió con error ${res.statusCode}.');
+      throw _geminiError(res, model);
     }
     final body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-    final parts = (body['candidates'] as List?)?.firstOrNull?['content']?['parts'] as List?;
+    final candidates = body['candidates'] as List?;
+    if (candidates == null || candidates.isEmpty) {
+      final block = (body['promptFeedback'] as Map?)?['blockReason'];
+      if (block != null) {
+        throw TranscriptionException('Gemini no pudo procesar este contenido ($block).');
+      }
+    }
+    final parts = candidates?.firstOrNull?['content']?['parts'] as List?;
     final text = parts?.map((p) => p['text'] ?? '').join() ?? '';
     return parseGeminiSegments(text);
   }
@@ -219,11 +220,20 @@ class GeminiTranscriber {
 List<TranscriptSegment> parseGeminiSegments(String raw) {
   var t = raw.trim();
   if (t.startsWith('```')) t = t.replaceAll(RegExp(r'^```(json)?|```$', multiLine: true), '').trim();
-  final Object? json;
+  Object? json;
   try {
     json = jsonDecode(t);
   } catch (_) {
-    return t.isEmpty ? const [] : [TranscriptSegment(startMs: 0, endMs: 0, text: t)];
+    final start = t.indexOf('{');
+    final end = t.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        json = jsonDecode(t.substring(start, end + 1));
+      } catch (_) {}
+    }
+    if (json == null) {
+      return t.isEmpty ? const [] : [TranscriptSegment(startMs: 0, endMs: 0, text: t)];
+    }
   }
   final list = json is Map ? json['segments'] : json;
   if (list is! List) return const [];
@@ -356,5 +366,86 @@ class SmartTranscriptionService implements TranscriptionService {
     // 3) En el teléfono, si el modelo ya está; si no, se avisa el error.
     if (lastError != null && !await local.isModelReady()) throw lastError;
     return local.transcribeFile(wavPath, lang: lang, vocabulary: vocabulary, onProgress: onProgress);
+  }
+}
+
+TranscriptionException _geminiError(http.Response res, String model) {
+  var detail = '';
+  try {
+    final body = jsonDecode(utf8.decode(res.bodyBytes));
+    if (body is Map) {
+      final err = body['error'];
+      if (err is Map && err['message'] is String) {
+        detail = (err['message'] as String).trim();
+      }
+    }
+  } catch (_) {}
+  if (detail.length > 180) detail = '${detail.substring(0, 180)}…';
+  final lower = detail.toLowerCase();
+  if (res.statusCode == 400 && (lower.contains('api key') || lower.contains('api_key_invalid'))) {
+    return TranscriptionException('La clave de Gemini no es válida. Revísala en Ajustes.', badKey: true);
+  }
+  if (res.statusCode == 401 || res.statusCode == 403) {
+    return TranscriptionException(
+      'Gemini rechazó la clave o el acceso (${res.statusCode})${detail.isEmpty ? '' : ': $detail'}',
+      badKey: true,
+    );
+  }
+  if (res.statusCode == 404) {
+    return TranscriptionException('El modelo de Gemini "$model" no está disponible (404). Cámbialo en Ajustes.');
+  }
+  if (res.statusCode == 429) {
+    return TranscriptionException('Gemini llegó a su límite gratis (429). Intenta en un rato.');
+  }
+  return TranscriptionException(
+    'Gemini respondió con error ${res.statusCode}${detail.isEmpty ? '' : ': $detail'}',
+  );
+}
+
+/// Prueba rápida (sin gastar tokens) de la clave y el modelo de Gemini.
+Future<String> testGeminiKey({
+  required String apiKey,
+  required String model,
+  http.Client? client,
+}) async {
+  final httpClient = client ?? http.Client();
+  try {
+    final res = await httpClient
+        .get(
+          Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model'),
+          headers: {'x-goog-api-key': apiKey.trim()},
+        )
+        .timeout(const Duration(seconds: 15));
+    if (res.statusCode == 200) return 'Clave y modelo ($model) funcionan ✓';
+    throw _geminiError(res, model);
+  } on SocketException {
+    throw TranscriptionException('Sin conexión para probar la clave de Gemini.');
+  } finally {
+    if (client == null) httpClient.close();
+  }
+}
+
+/// Prueba rápida (sin gastar tokens) de la clave de Groq.
+Future<String> testGroqKey({
+  required String apiKey,
+  http.Client? client,
+}) async {
+  final httpClient = client ?? http.Client();
+  try {
+    final res = await httpClient
+        .get(
+          Uri.parse('https://api.groq.com/openai/v1/models'),
+          headers: {'Authorization': 'Bearer ${apiKey.trim()}'},
+        )
+        .timeout(const Duration(seconds: 15));
+    if (res.statusCode == 200) return 'Clave de Groq válida ✓';
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      throw TranscriptionException('La clave de Groq no es válida.', badKey: true);
+    }
+    throw TranscriptionException('Groq respondió con error ${res.statusCode}.');
+  } on SocketException {
+    throw TranscriptionException('Sin conexión para probar la clave de Groq.');
+  } finally {
+    if (client == null) httpClient.close();
   }
 }
