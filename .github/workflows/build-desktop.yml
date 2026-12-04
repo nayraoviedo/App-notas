@@ -81,15 +81,8 @@ jobs:
           flutter build linux --release
           # Que funcione en computadoras sin las instrucciones nuevas (x86-64-v3).
           readelf -n build/linux/x64/release/bundle/kumo | grep -i "ISA" || true
+          python3 "$GITHUB_WORKSPACE/tool/setup_desktop.py" --bundle-linux build/linux/x64/release/bundle
           cd build/linux/x64/release/bundle
-          cp "$GITHUB_WORKSPACE/tool/desktop/kumo.png" .
-          cat > LEEME.txt <<'T'
-          Kumo para Linux
-          1. Descomprime esta carpeta donde quieras.
-          2. Abre "kumo" (doble clic o ./kumo en la terminal).
-          Necesita: libmpv (sudo apt install libmpv2) y, para el audio,
-          ffmpeg (sudo apt install ffmpeg).
-          T
           mkdir -p "$GITHUB_WORKSPACE/salida"
           tar -czf "$GITHUB_WORKSPACE/salida/Kumo-linux.tar.gz" .
 
@@ -146,7 +139,7 @@ jobs:
           body: |
             Compilado automáticamente desde `${{ github.ref_name }}`.
 
-            - **Windows:** baja `Kumo-windows.zip`, descomprímelo y abre `Kumo.exe`.
-            - **Linux:** baja `Kumo-linux.tar.gz`, descomprímelo y abre `kumo`.
+            - **Windows:** baja `Kumo-windows.zip`, descomprímelo y abre `Kumo.exe`. Para un acceso directo con el gatito: clic derecho en `Kumo.exe` → Enviar a → Escritorio (crear acceso directo).
+            - **Linux:** baja `Kumo-linux.tar.gz`, descomprímelo y abre `kumo` (o corre `./instalar-icono.sh` para crear el ícono).
           files: salida/*
           overwrite_files: true
