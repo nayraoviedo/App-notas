@@ -38,7 +38,7 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
-            libstdc++-12-dev libsecret-1-dev libjsoncpp-dev libmpv-dev mpv libpulse-dev \
+            libstdc++-12-dev libsecret-1-dev libjsoncpp-dev libjson-glib-dev libmpv-dev mpv libpulse-dev \
             libayatana-appindicator3-dev libnotify-dev
 
       - name: Letras y portadas
