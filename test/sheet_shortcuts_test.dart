@@ -65,6 +65,60 @@ void main() {
     expect(c2.selectedItemId, isNull);
   });
 
+  test('borrar con lazo quita trazos y objetos y se puede deshacer', () {
+    final c = DrawingController(Drawing.blank());
+    c.startStroke(const Offset(100, 100), null);
+    c.extendStroke(const Offset(150, 120), null);
+    c.endStroke();
+    c.addItem(const StickerItem(id: 'st1', x: 150, y: 150, sticker: 'star', width: 40, height: 40));
+
+    c.selectMode(InputMode.select);
+    c.beginLasso(const Offset(50, 50));
+    for (final p in const [Offset(300, 50), Offset(300, 300), Offset(50, 300)]) {
+      c.extendLasso(p);
+    }
+    c.endLasso();
+    expect(c.selectedStrokes, {0});
+    expect(c.selectedItems, {'st1'});
+
+    expect(c.deleteAnySelection(), isTrue);
+    expect(c.activeLayer.strokes, isEmpty);
+    expect(c.activeLayer.items, isEmpty);
+
+    c.undo();
+    expect(c.activeLayer.strokes, hasLength(1));
+    expect(c.activeLayer.items, hasLength(1));
+  });
+
+  test('copiar/cortar/borrar y seleccionar todo respetan capa oculta', () {
+    final c = DrawingController(Drawing.blank());
+    c.addItem(const TextItem(id: 'tx1', x: 100, y: 100, text: 'Oculto'));
+    c.selectItem('tx1');
+    expect(c.copySelection(), isTrue);
+
+    c.updateLayer(0, (l) => l.copyWith(visible: false));
+    expect(c.selectAll(), isFalse);
+    expect(c.cutSelection(), isFalse);
+    expect(c.deleteAnySelection(), isFalse);
+    // No hay otra capa visible donde pegar.
+    expect(c.paste(), isFalse);
+    expect(c.activeLayer.items, hasLength(1));
+  });
+
+  test('duplicar y quitar selección funcionan con un objeto suelto', () {
+    final c = DrawingController(Drawing.blank());
+    c.addItem(const StickerItem(id: 'st1', x: 100, y: 100, sticker: 'heart', width: 60, height: 60));
+    c.selectItem('st1');
+    c.duplicateAnySelection();
+    expect(c.activeLayer.items, hasLength(2));
+    expect(c.selectedItemId, isNotNull);
+    expect(c.selectedItemId, isNot('st1'));
+
+    c.clearSelection();
+    expect(c.selectedItemId, isNull);
+    expect(c.hasStrokeSelection, isFalse);
+  });
+
   test('no corta, borra ni selecciona todo en una capa bloqueada', () {
     final c = DrawingController(Drawing.blank());
     c.addItem(const TextItem(id: 'tx1', x: 100, y: 100, text: 'Fijo'));
@@ -120,7 +174,7 @@ void main() {
     expect(item.italic, isTrue);
     expect(focus.hasFocus, isTrue);
 
-    await tester.tap(find.byIcon(Icons.add));
+    await tester.tap(find.byKey(const Key('text-size-plus')));
     await tester.pump();
     expect(item.size, 34);
     expect(focus.hasFocus, isTrue);

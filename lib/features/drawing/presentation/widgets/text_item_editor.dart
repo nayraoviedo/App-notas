@@ -2,8 +2,38 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/fonts.dart';
 import '../../domain/drawing.dart';
+import 'canvas_item_view.dart' show buildTextRunsSpan;
 import 'tool_panels.dart' show fullPalette, pickColor;
 import '../../../../core/widgets/doodle_icon.dart';
+
+/// Controlador del cuadro de texto que dibuja cada tramo con su formato.
+class StyledTextEditingController extends TextEditingController {
+  StyledTextEditingController({super.text});
+
+  /// Texto que se está editando (con sus tramos). Se actualiza al cambiar
+  /// texto o formato.
+  TextItem? item;
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final t = item;
+    if (t == null ||
+        t.runs.isEmpty ||
+        value.text.isEmpty ||
+        (withComposing && value.composing.isValid)) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+    return buildTextRunsSpan(text: value.text, item: t);
+  }
+}
 
 /// Colores de fondo tipo etiqueta / cinta para los textos del collage.
 const textBackgrounds = <int>[
@@ -97,11 +127,13 @@ class TextStyleBar extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             InkWell(
+                              key: const Key('text-size-minus'),
                               onTap: () => _set((t) => t.copyWith(size: (t.size - 2).clamp(8, 240))),
                               child: const Icon(Icons.remove, size: 20),
                             ),
                             SizedBox(width: 36, child: Text('${item.size.round()}', textAlign: TextAlign.center)),
                             InkWell(
+                              key: const Key('text-size-plus'),
                               onTap: () => _set((t) => t.copyWith(size: (t.size + 2).clamp(8, 240))),
                               child: const Icon(Icons.add, size: 20),
                             ),

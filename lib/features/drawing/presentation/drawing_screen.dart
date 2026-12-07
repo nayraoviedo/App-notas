@@ -19,10 +19,12 @@ import '../../recording/application/recording_controller.dart';
 import '../../settings/settings.dart';
 import '../application/drawing_controller.dart';
 import '../application/page_move.dart';
+import '../application/text_style_apply.dart';
 import '../application/handwriting.dart';
 import '../data/page_templates.dart';
 import 'presentation_screen.dart';
 import '../domain/drawing.dart';
+import '../domain/text_run.dart';
 import 'drawing_block_view.dart';
 import 'widgets/canvas_item_view.dart';
 import 'widgets/text_item_editor.dart';
@@ -93,6 +95,7 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
     // El lazo necesita saber cuánto ocupa cada texto.
     DrawingController.itemSizer =
         (it) => it is TextItem ? measureTextItem(it) : DrawingController.roughItemSize(it);
+    _editCtl.addListener(_onEditTextChanged);
     _load(_path);
     _transform.addListener(_onViewChanged);
   }
@@ -1298,13 +1301,16 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
                     ),
                   ),
                   if (_editing != null)
-                    TextStyleBar(
-                      item: _editing!,
-                      onChanged: (t) => setState(() => _editing = t),
-                      onDone: _commitEditing,
-                      onAfterPopup: () {
-                        if (mounted && _editing != null) _editFocus.requestFocus();
-                      },
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _editCtl,
+                      builder: (context, _, __) => TextStyleBar(
+                        item: _barItemForEditing(_editing!),
+                        onChanged: _onBarStyleChanged,
+                        onDone: _commitEditing,
+                        onAfterPopup: () {
+                          if (mounted && _editing != null) _editFocus.requestFocus();
+                        },
+                      ),
                     )
                   else
                   ListenableBuilder(
@@ -2690,7 +2696,7 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
 
   /// Esquina superior izquierda del cuadro, en coordenadas de la hoja.
   Offset _editTopLeft = Offset.zero;
-  final _editCtl = TextEditingController();
+  final _editCtl = StyledTextEditingController();
   final _editFocus = FocusNode();
 
   void _newText(Offset at) {
@@ -2740,12 +2746,55 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
       _editTopLeft = topLeft;
       _panel = ToolPanel.none;
     });
+    _editCtl.item = item;
     _editCtl.text = item.text;
     _editCtl.selection = TextSelection.collapsed(offset: item.text.length);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _editFocus.requestFocus();
       _revealEditing();
     });
+  }
+
+  bool _hasTextSelection(TextSelection sel) =>
+      sel.isValid && !sel.isCollapsed && sel.start >= 0 && sel.end <= _editCtl.text.length;
+
+  /// Copia del texto con el estilo que se ve en el cursor/selección, para que
+  /// la barra muestre bien negrita, color, fuente y tamaño.
+  TextItem _barItemForEditing(TextItem item) {
+    final sel = _editCtl.selection;
+    return textItemForBar(item, _hasTextSelection(sel) ? sel.start : null);
+  }
+
+  /// La barra cambia el estilo de solo la selección (si hay); si no, del
+  /// texto completo.
+  void _onBarStyleChanged(TextItem next) {
+    final base = _editing;
+    if (base == null) return;
+    final sel = _editCtl.selection;
+    final text = _editCtl.text;
+    final updated = applyItemStyleChange(
+      item: base,
+      shown: _barItemForEditing(base),
+      next: next,
+      selStart: _hasTextSelection(sel) ? sel.start : null,
+      selEnd: _hasTextSelection(sel) ? sel.end : null,
+      text: text,
+    );
+    _editCtl.item = updated;
+    setState(() => _editing = updated);
+  }
+
+  void _onEditTextChanged() {
+    final item = _editing;
+    if (item == null) return;
+    final text = _editCtl.text;
+    if (text == item.text) return;
+    final updated = item.copyWith(
+      text: text,
+      runs: adjustTextRunsForEdit(item.runs, item.text, text),
+    );
+    _editCtl.item = updated;
+    setState(() => _editing = updated);
   }
 
   /// Si el cuadro queda donde lo tapa el teclado, sube la hoja.

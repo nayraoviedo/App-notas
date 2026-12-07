@@ -898,7 +898,14 @@ class DrawingController extends ChangeNotifier {
   void recolorSelection(int color) => _changeSelected(
         (s) => _copyStroke(s, color: color),
         items: (it) => switch (it) {
-          TextItem t => t.copyWith(color: color),
+          // Pintar el objeto completo quita los colores por tramo.
+          TextItem t => t.copyWith(
+              color: color,
+              runs: t.runs
+                  .map((r) => r.withoutColor())
+                  .where((r) => r.hasOverrides)
+                  .toList(growable: false),
+            ),
           ShapeItem sh => sh.copyWith(color: color),
           _ => it,
         },
