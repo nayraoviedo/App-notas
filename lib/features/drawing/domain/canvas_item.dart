@@ -1,3 +1,5 @@
+import 'text_run.dart';
+
 /// Elementos que se ponen encima de la hoja (estilo collage): textos, fotos,
 /// stickers y formas.
 /// Se pueden mover, agrandar y girar. Viven dentro de una capa, así que
@@ -60,6 +62,11 @@ sealed class CanvasItem {
           lineHeight: (j['lh'] as num?)?.toDouble() ?? 1.25,
           underline: j['u'] as bool? ?? false,
           strike: j['strk'] as bool? ?? false,
+          runs: [
+            for (final r in (j['runs'] as List?) ?? const [])
+              if (r is Map)
+                if (TextRun.fromJson(Map<String, Object?>.from(r)) case final run?) run,
+          ],
         );
       case 'image':
         return ImageItem(
@@ -127,7 +134,11 @@ class TextItem extends CanvasItem {
     this.lineHeight = 1.25,
     this.underline = false,
     this.strike = false,
+    this.runs = const [],
   });
+
+  /// Tramos con formato propio (negrita, color, etc. solo en una parte).
+  final List<TextRun> runs;
 
   final bool underline;
 
@@ -180,6 +191,7 @@ class TextItem extends CanvasItem {
     double? lineHeight,
     bool? underline,
     bool? strike,
+    List<TextRun>? runs,
   }) =>
       TextItem(
         id: id,
@@ -199,6 +211,7 @@ class TextItem extends CanvasItem {
         lineHeight: lineHeight ?? this.lineHeight,
         underline: underline ?? this.underline,
         strike: strike ?? this.strike,
+        runs: runs ?? this.runs,
       );
 
   @override
@@ -216,6 +229,7 @@ class TextItem extends CanvasItem {
         if (align != TextItemAlign.left) 'align': align.name,
         if (background != null) 'bg': background,
         'w': width,
+        if (runs.isNotEmpty) 'runs': [for (final r in runs) r.toJson()],
       };
 }
 

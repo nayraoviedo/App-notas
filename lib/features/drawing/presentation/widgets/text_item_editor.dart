@@ -2,8 +2,38 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/fonts.dart';
 import '../../domain/drawing.dart';
+import 'canvas_item_view.dart' show buildTextRunsSpan;
 import 'tool_panels.dart' show fullPalette, pickColor;
 import '../../../../core/widgets/doodle_icon.dart';
+
+/// Controlador del cuadro de texto que dibuja cada tramo con su formato.
+class StyledTextEditingController extends TextEditingController {
+  StyledTextEditingController({super.text});
+
+  /// Texto que se está editando (con sus tramos). Se actualiza al cambiar
+  /// texto o formato.
+  TextItem? item;
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final t = item;
+    if (t == null ||
+        t.runs.isEmpty ||
+        value.text.isEmpty ||
+        (withComposing && value.composing.isValid)) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing,
+      );
+    }
+    return buildTextRunsSpan(text: value.text, item: t);
+  }
+}
 
 /// Colores de fondo tipo etiqueta / cinta para los textos del collage.
 const textBackgrounds = <int>[
@@ -14,10 +44,17 @@ const textBackgrounds = <int>[
 /// el teclado, como en StarNote): fuente, tamaño − / +, interlineado,
 /// negrita, cursiva, subrayado, tachado, alineación, color y fondo.
 class TextStyleBar extends StatelessWidget {
-  const TextStyleBar({super.key, required this.item, required this.onChanged, required this.onDone});
+  const TextStyleBar({
+    super.key,
+    required this.item,
+    required this.onChanged,
+    required this.onDone,
+    this.onAfterPopup,
+  });
   final TextItem item;
   final ValueChanged<TextItem> onChanged;
   final VoidCallback onDone;
+  final VoidCallback? onAfterPopup;
 
   void _set(TextItem Function(TextItem) f) => onChanged(f(item));
 
@@ -51,121 +88,135 @@ class TextStyleBar extends StatelessWidget {
 
     final lh = item.lineHeight.toStringAsFixed(item.lineHeight == 1.25 ? 2 : 1);
 
-    return Material(
-      color: scheme.surface,
-      elevation: 6,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  pill(
-                    onTap: () async {
-                      final f = await pickFont(context, item.font);
-                      if (f != null) _set((t) => t.copyWith(font: f.family, clearFont: f.family == null));
-                    },
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 130),
-                          child: Text(label,
-                              overflow: TextOverflow.ellipsis, style: fontStyle(item.font, size: 15)),
+    // Tocar la barra no debe quitar el foco del cuadro de texto ni robarlo.
+    return TextFieldTapRegion(
+      child: ExcludeFocus(
+        child: Material(
+          color: scheme.surface,
+          elevation: 6,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      pill(
+                        onTap: () async {
+                          final f = await pickFont(context, item.font);
+                          if (f != null) _set((t) => t.copyWith(font: f.family, clearFont: f.family == null));
+                          onAfterPopup?.call();
+                        },
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 130),
+                              child: Text(label,
+                                  overflow: TextOverflow.ellipsis, style: fontStyle(item.font, size: 15)),
+                            ),
+                            const Icon(Icons.expand_more, size: 18),
+                          ],
                         ),
-                        const Icon(Icons.expand_more, size: 18),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  pill(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        InkWell(
-                          onTap: () => _set((t) => t.copyWith(size: (t.size - 2).clamp(8, 240))),
-                          child: const Icon(Icons.remove, size: 20),
-                        ),
-                        SizedBox(width: 36, child: Text('${item.size.round()}', textAlign: TextAlign.center)),
-                        InkWell(
-                          onTap: () => _set((t) => t.copyWith(size: (t.size + 2).clamp(8, 240))),
-                          child: const Icon(Icons.add, size: 20),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  PopupMenuButton<double>(
-                    tooltip: 'Interlineado',
-                    onSelected: (v) => _set((t) => t.copyWith(lineHeight: v)),
-                    itemBuilder: (_) => [
-                      for (final v in const [1.0, 1.25, 1.5, 2.0])
-                        PopupMenuItem(value: v, child: Text('${v.toStringAsFixed(v == 1.25 ? 2 : 1)}X')),
-                    ],
-                    child: pill(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [Text('${lh}X'), const Icon(Icons.expand_more, size: 18)],
                       ),
-                    ),
+                      const SizedBox(width: 6),
+                      pill(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              key: const Key('text-size-minus'),
+                              onTap: () => _set((t) => t.copyWith(size: (t.size - 2).clamp(8, 240))),
+                              child: const Icon(Icons.remove, size: 20),
+                            ),
+                            SizedBox(width: 36, child: Text('${item.size.round()}', textAlign: TextAlign.center)),
+                            InkWell(
+                              key: const Key('text-size-plus'),
+                              onTap: () => _set((t) => t.copyWith(size: (t.size + 2).clamp(8, 240))),
+                              child: const Icon(Icons.add, size: 20),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      PopupMenuButton<double>(
+                        tooltip: 'Interlineado',
+                        onSelected: (v) {
+                          _set((t) => t.copyWith(lineHeight: v));
+                          onAfterPopup?.call();
+                        },
+                        onCanceled: () => onAfterPopup?.call(),
+                        itemBuilder: (_) => [
+                          for (final v in const [1.0, 1.25, 1.5, 2.0])
+                            PopupMenuItem(value: v, child: Text('${v.toStringAsFixed(v == 1.25 ? 2 : 1)}X')),
+                        ],
+                        child: pill(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [Text('${lh}X'), const Icon(Icons.expand_more, size: 18)],
+                          ),
+                        ),
+                      ),
+                      toggle(Icons.format_bold, 'Negrita (Ctrl+B)', item.bold,
+                          () => _set((t) => t.copyWith(bold: !t.bold))),
+                      toggle(Icons.format_italic, 'Cursiva (Ctrl+I)', item.italic,
+                          () => _set((t) => t.copyWith(italic: !t.italic))),
+                      toggle(Icons.format_underlined, 'Subrayado (Ctrl+U)', item.underline,
+                          () => _set((t) => t.copyWith(underline: !t.underline))),
+                      toggle(Icons.format_strikethrough, 'Tachado', item.strike,
+                          () => _set((t) => t.copyWith(strike: !t.strike))),
+                      IconButton(
+                        tooltip: 'Alineación',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(switch (item.align) {
+                          TextItemAlign.left => Icons.format_align_left,
+                          TextItemAlign.center => Icons.format_align_center,
+                          TextItemAlign.right => Icons.format_align_right,
+                        }),
+                        onPressed: () =>
+                            _set((t) => t.copyWith(align: TextItemAlign.values[(t.align.index + 1) % 3])),
+                      ),
+                      IconButton(
+                        tooltip: 'Listo',
+                        icon: Icon(Icons.check_circle, color: scheme.primary),
+                        onPressed: onDone,
+                      ),
+                    ],
                   ),
-                  toggle(Icons.format_bold, 'Negrita', item.bold, () => _set((t) => t.copyWith(bold: !t.bold))),
-                  toggle(Icons.format_italic, 'Cursiva', item.italic,
-                      () => _set((t) => t.copyWith(italic: !t.italic))),
-                  toggle(Icons.format_underlined, 'Subrayado', item.underline,
-                      () => _set((t) => t.copyWith(underline: !t.underline))),
-                  toggle(Icons.format_strikethrough, 'Tachado', item.strike,
-                      () => _set((t) => t.copyWith(strike: !t.strike))),
-                  IconButton(
-                    tooltip: 'Alineación',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(switch (item.align) {
-                      TextItemAlign.left => Icons.format_align_left,
-                      TextItemAlign.center => Icons.format_align_center,
-                      TextItemAlign.right => Icons.format_align_right,
-                    }),
-                    onPressed: () =>
-                        _set((t) => t.copyWith(align: TextItemAlign.values[(t.align.index + 1) % 3])),
+                ),
+                SizedBox(
+                  height: 38,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      _RainbowDot(onTap: () async {
+                        final c = await pickColor(context, current: item.color);
+                        if (c != null) _set((t) => t.copyWith(color: c));
+                        onAfterPopup?.call();
+                      }),
+                      for (final c in fullPalette.take(18))
+                        _Dot(color: c, selected: item.color == c, onTap: () => _set((t) => t.copyWith(color: c))),
+                      const VerticalDivider(width: 18),
+                      _Dot(
+                        color: null,
+                        selected: item.background == null,
+                        onTap: () => _set((t) => t.copyWith(clearBackground: true)),
+                      ),
+                      for (final c in textBackgrounds)
+                        _Dot(
+                          color: c,
+                          square: true,
+                          selected: item.background == c,
+                          onTap: () => _set((t) => t.copyWith(background: c)),
+                        ),
+                    ],
                   ),
-                  IconButton(
-                    tooltip: 'Listo',
-                    icon: Icon(Icons.check_circle, color: scheme.primary),
-                    onPressed: onDone,
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-            SizedBox(
-              height: 38,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  _RainbowDot(onTap: () async {
-                    final c = await pickColor(context, current: item.color);
-                    if (c != null) _set((t) => t.copyWith(color: c));
-                  }),
-                  for (final c in fullPalette.take(18))
-                    _Dot(color: c, selected: item.color == c, onTap: () => _set((t) => t.copyWith(color: c))),
-                  const VerticalDivider(width: 18),
-                  _Dot(
-                    color: null,
-                    selected: item.background == null,
-                    onTap: () => _set((t) => t.copyWith(clearBackground: true)),
-                  ),
-                  for (final c in textBackgrounds)
-                    _Dot(
-                      color: c,
-                      square: true,
-                      selected: item.background == c,
-                      onTap: () => _set((t) => t.copyWith(background: c)),
-                    ),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/fonts.dart';
 import '../../application/drawing_controller.dart';
 import '../../domain/drawing.dart';
+import '../../domain/text_run.dart';
 import '../painters/shape_painter.dart';
 import '../painters/sticker_painter.dart';
 
@@ -42,17 +43,61 @@ class CanvasItemContent extends StatelessWidget {
       };
 }
 
-TextStyle textItemStyle(TextItem t) => fontStyle(t.font, size: t.size).copyWith(
-      color: Color(t.color),
-      fontWeight: t.bold ? FontWeight.bold : FontWeight.normal,
-      fontStyle: t.italic ? FontStyle.italic : FontStyle.normal,
-      height: t.lineHeight,
-      decoration: TextDecoration.combine([
-        if (t.underline) TextDecoration.underline,
-        if (t.strike) TextDecoration.lineThrough,
-      ]),
-      decorationColor: Color(t.color),
-    );
+/// Estilo del texto completo o de un tramo con formato propio.
+TextStyle textItemStyleFor(TextItem t, [TextRun? run]) {
+  final color = run?.color ?? t.color;
+  final underline = run?.underline ?? t.underline;
+  final strike = run?.strike ?? t.strike;
+  return fontStyle(
+    run?.fontSet == true ? run!.font : t.font,
+    size: run?.size ?? t.size,
+  ).copyWith(
+    color: Color(color),
+    fontWeight: (run?.bold ?? t.bold) ? FontWeight.bold : FontWeight.normal,
+    fontStyle: (run?.italic ?? t.italic) ? FontStyle.italic : FontStyle.normal,
+    height: t.lineHeight,
+    decoration: TextDecoration.combine([
+      if (underline) TextDecoration.underline,
+      if (strike) TextDecoration.lineThrough,
+    ]),
+    decorationColor: Color(color),
+  );
+}
+
+TextStyle textItemStyle(TextItem t) => textItemStyleFor(t);
+
+/// Texto con sus tramos ya formateados (para pantalla, medición y exportación).
+TextSpan textItemSpan(TextItem t, {String? text}) =>
+    buildTextRunsSpan(text: text ?? t.text, item: t);
+
+TextSpan buildTextRunsSpan({required String text, required TextItem item}) {
+  final base = textItemStyle(item);
+  final runs = normalizeTextRuns(item.runs, text.length < item.text.length ? text.length : item.text.length);
+  if (runs.isEmpty) {
+    return TextSpan(text: text, style: base);
+  }
+  final children = <InlineSpan>[];
+  var cursor = 0;
+  for (final run in runs) {
+    if (run.start >= text.length) break;
+    if (run.start > cursor) {
+      children.add(TextSpan(text: text.substring(cursor, run.start), style: base));
+    }
+    final start = run.start.clamp(cursor, text.length);
+    final end = run.end.clamp(start, text.length);
+    if (end > start) {
+      children.add(TextSpan(
+        text: text.substring(start, end),
+        style: textItemStyleFor(item, run),
+      ));
+      cursor = end;
+    }
+  }
+  if (cursor < text.length) {
+    children.add(TextSpan(text: text.substring(cursor), style: base));
+  }
+  return TextSpan(style: base, children: children);
+}
 
 /// Margen interno del texto cuando tiene fondo tipo etiqueta.
 EdgeInsets textItemPadding(TextItem t) => t.background == null
@@ -63,7 +108,7 @@ EdgeInsets textItemPadding(TextItem t) => t.background == null
 Size measureTextItem(TextItem t) {
   final pad = textItemPadding(t);
   final tp = TextPainter(
-    text: TextSpan(text: t.text.isEmpty ? ' ' : t.text, style: textItemStyle(t)),
+    text: textItemSpan(t, text: t.text.isEmpty ? ' ' : null),
     textAlign: textItemAlign(t),
     textDirection: TextDirection.ltr,
   )..layout(maxWidth: t.width - pad.horizontal);
@@ -84,9 +129,8 @@ class _TextContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final text = Text(
-      item.text.isEmpty ? ' ' : item.text,
-      style: textItemStyle(item),
+    final text = Text.rich(
+      textItemSpan(item, text: item.text.isEmpty ? ' ' : null),
       textAlign: textItemAlign(item),
     );
     return ConstrainedBox(

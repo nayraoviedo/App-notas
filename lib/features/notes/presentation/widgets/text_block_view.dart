@@ -128,6 +128,7 @@ class _TextBlockViewState extends ConsumerState<TextBlockView> {
     if (chosen != null) {
       await _setStyle(family: chosen.family, systemFont: chosen.family == null);
     }
+    if (mounted) _focus.requestFocus();
   }
 
   @override
@@ -145,9 +146,10 @@ class _TextBlockViewState extends ConsumerState<TextBlockView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_focus.hasFocus)
-          // Tocar la barra no debe quitar el foco del texto.
+          // Tocar la barra no debe quitar el foco del texto ni robarlo.
           TextFieldTapRegion(
-            child: Column(
+            child: ExcludeFocus(
+              child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SingleChildScrollView(
@@ -168,7 +170,10 @@ class _TextBlockViewState extends ConsumerState<TextBlockView> {
                           for (final s in fontSizes)
                             DropdownMenuItem(value: s, child: Text('${s.round()}')),
                         ],
-                        onChanged: (s) => _setStyle(size: s),
+                        onChanged: (s) {
+                          _setStyle(size: s);
+                          _focus.requestFocus();
+                        },
                       ),
                       IconButton(
                         tooltip: 'Color de la letra',
@@ -177,6 +182,7 @@ class _TextBlockViewState extends ConsumerState<TextBlockView> {
                         onPressed: () async {
                           final c = await pickColor(context, current: b.textColor);
                           if (c != null) await _repo.updateTextColor(b.id, c);
+                          if (mounted) _focus.requestFocus();
                         },
                       ),
                       IconButton(
@@ -243,6 +249,7 @@ class _TextBlockViewState extends ConsumerState<TextBlockView> {
                     ),
                   ),
               ],
+            ),
             ),
           ),
         TextField(

@@ -261,16 +261,30 @@ class _DocNotesScreenState extends ConsumerState<DocNotesScreen> with SingleTick
         ]),
       ),
     );
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.pageDown): () => _goTo(_page + 1),
-        const SingleActivator(LogicalKeyboardKey.pageUp): () => _goTo(_page - 1),
+    return Focus(
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+        if (FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() !=
+            null) {
+          return KeyEventResult.ignored;
+        }
+        final keys = HardwareKeyboard.instance;
+        if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) {
+          return KeyEventResult.ignored;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.pageDown) {
+          _goTo(_page + 1);
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.pageUp) {
+          _goTo(_page - 1);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
       },
-      child: Focus(
-        child: ColoredBox(
-          color: scheme.surfaceContainerLow,
-          child: Column(children: [Expanded(child: body), bar]),
-        ),
+      child: ColoredBox(
+        color: scheme.surfaceContainerLow,
+        child: Column(children: [Expanded(child: body), bar]),
       ),
     );
   }

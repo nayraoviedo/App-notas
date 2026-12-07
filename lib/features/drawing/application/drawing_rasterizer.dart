@@ -12,7 +12,8 @@ import '../presentation/painters/drawing_painter.dart';
 import '../presentation/painters/paper_painter.dart';
 import '../presentation/painters/shape_painter.dart';
 import '../presentation/painters/sticker_painter.dart';
-import '../presentation/widgets/canvas_item_view.dart' show textItemAlign, textItemStyle;
+import '../presentation/widgets/canvas_item_view.dart'
+    show textItemAlign, textItemSpan;
 
 /// Convierte una hoja (fondo + capas) en una imagen PNG, para exportar.
 Future<Uint8List> rasterizeDrawing(Drawing d, {double pixelWidth = 1240}) async {
@@ -92,7 +93,7 @@ void _paintItem(Canvas c, CanvasItem it, Map<String, ui.Image> images) {
       final padX = t.background == null ? 0.0 : t.size * 0.45;
       final padY = t.background == null ? 0.0 : t.size * 0.2;
       final tp = TextPainter(
-        text: TextSpan(text: t.text, style: textItemStyle(t)),
+        text: textItemSpan(t),
         textAlign: textItemAlign(t),
         textDirection: TextDirection.ltr,
       )..layout(maxWidth: t.width - padX * 2);
