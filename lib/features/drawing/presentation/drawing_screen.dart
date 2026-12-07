@@ -75,6 +75,7 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
 
   // Textos y fotos (collage).
   final _pageKey = GlobalKey();
+  final _canvasFocus = FocusNode();
   Size _viewport = Size.zero;
   bool _pointerOnItem = false;
   Offset? _tapStart;
@@ -595,6 +596,7 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
     if (_fullscreen) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _editCtl.dispose();
     _editFocus.dispose();
+    _canvasFocus.dispose();
     _ctl?.flush();
     _ctl?.dispose();
     _transform.dispose();
@@ -717,6 +719,9 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
 
   void _onDown(PointerDownEvent e) {
     final ctl = _ctl!;
+    if (_editing == null && !_canvasFocus.hasFocus && !_isTyping()) {
+      _canvasFocus.requestFocus();
+    }
     _pointers.add(e.pointer);
     if (ctl.mode == InputMode.text || ctl.mode == InputMode.select) {
       _tapStart = _pointers.length == 1 ? e.localPosition : null;
@@ -1139,11 +1144,11 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _close();
       },
-      child: CallbackShortcuts(
-        bindings: ctl == null ? const {} : _shortcuts(ctl),
-        child: Focus(
-          autofocus: true,
-          child: Scaffold(
+      child: Focus(
+        focusNode: _canvasFocus,
+        autofocus: true,
+        onKeyEvent: (_, event) => ctl == null ? KeyEventResult.ignored : _handleKey(ctl, event),
+        child: Scaffold(
         backgroundColor: const Color(0xFFE9ECEF),
         body: ctl == null
             ? const Center(child: CircularProgressIndicator())
@@ -1297,6 +1302,9 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
                       item: _editing!,
                       onChanged: (t) => setState(() => _editing = t),
                       onDone: _commitEditing,
+                      onAfterPopup: () {
+                        if (mounted && _editing != null) _editFocus.requestFocus();
+                      },
                     )
                   else
                   ListenableBuilder(
@@ -1317,7 +1325,6 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
                 ],
               ),
       ),
-        ),
       ),
     );
   }
@@ -1897,51 +1904,175 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
 
   // ------------------------------------------------- Atajos de teclado
 
-  /// Atajos para la compu (o una tablet con teclado). No se usan mientras
-  /// se escribe un texto.
-  Map<ShortcutActivator, VoidCallback> _shortcuts(DrawingController c) {
-    bool typing() =>
-        _editing != null ||
-        FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null;
-    VoidCallback guard(VoidCallback f) => () {
-          if (!typing()) f();
-        };
+  bool _isTyping() =>
+      _editing != null ||
+      FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null;
+
+  /// Atajos para la compu (o una tablet con teclado). Mientras se escribe
+  /// en un cuadro de texto se devuelven como no manejados para que el teclado
+  /// del sistema (letras, tildes, AltGr, Supr/Retroceso) funcione normal.
+  KeyEventResult _handleKey(DrawingController c, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final isDown = event is KeyDownEvent;
+    final keys = HardwareKeyboard.instance;
+    final ctrl = keys.isControlPressed;
+    final meta = keys.isMetaPressed;
+    final shift = keys.isShiftPressed;
+    final alt = keys.isAltPressed;
+    final k = event.logicalKey;
+
+    if (_isTyping()) {
+      final editing = _editing;
+      if (editing != null && isDown) {
+        if (k == LogicalKeyboardKey.escape && !ctrl && !alt && !meta) {
+          _commitEditing();
+          return KeyEventResult.handled;
+        }
+        if ((ctrl || meta) && !alt && !shift) {
+          if (k == LogicalKeyboardKey.keyB) {
+            setState(() => _editing = editing.copyWith(bold: !editing.bold));
+            return KeyEventResult.handled;
+          }
+          if (k == LogicalKeyboardKey.keyI) {
+            setState(() => _editing = editing.copyWith(italic: !editing.italic));
+            return KeyEventResult.handled;
+          }
+          if (k == LogicalKeyboardKey.keyU) {
+            setState(() => _editing = editing.copyWith(underline: !editing.underline));
+            return KeyEventResult.handled;
+          }
+        }
+      }
+      return KeyEventResult.ignored;
+    }
+
+    if (alt) return KeyEventResult.ignored;
+
     void tool(ToolType t) {
       c.selectTool(t);
       _closePanel();
     }
 
-    return {
-      const SingleActivator(LogicalKeyboardKey.keyZ, control: true): guard(() => _undo(c)),
-      const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): guard(() => _undo(c)),
-      const SingleActivator(LogicalKeyboardKey.keyY, control: true): guard(() => _redo(c)),
-      const SingleActivator(LogicalKeyboardKey.keyZ, control: true, shift: true): guard(() => _redo(c)),
-      const SingleActivator(LogicalKeyboardKey.keyP): guard(() => tool(ToolType.pen)),
-      const SingleActivator(LogicalKeyboardKey.keyB): guard(() => tool(ToolType.pen)),
-      const SingleActivator(LogicalKeyboardKey.keyH): guard(() => tool(ToolType.highlighter)),
-      const SingleActivator(LogicalKeyboardKey.keyE): guard(() =>
-          c.hasStrokeSelection ? _tapTool(c, ToolType.eraser, on: false) : tool(ToolType.eraser)),
-      const SingleActivator(LogicalKeyboardKey.keyL): guard(() {
+    if (ctrl || meta) {
+      if (k == LogicalKeyboardKey.keyZ) {
+        shift ? _redo(c) : _undo(c);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyY && !shift) {
+        _redo(c);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyX && !shift && isDown) {
+        c.cutSelection();
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyC && !shift && isDown) {
+        c.copySelection();
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyV && !shift && isDown) {
+        unawaited(_paste(c));
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyA && !shift && isDown) {
+        c.selectAll();
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyD && !shift && isDown) {
+        c.duplicateAnySelection();
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.equal ||
+          k == LogicalKeyboardKey.add ||
+          k == LogicalKeyboardKey.numpadAdd) {
+        _zoomBy(1.25);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.minus || k == LogicalKeyboardKey.numpadSubtract) {
+        _zoomBy(1 / 1.25);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.digit0) {
+        _zoomFit();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    if (k == LogicalKeyboardKey.delete || k == LogicalKeyboardKey.backspace) {
+      if (isDown) c.deleteAnySelection();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.escape) {
+      if (isDown) c.clearSelection();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.pageDown) {
+      _turn(1);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.pageUp) {
+      _turn(-1);
+      return KeyEventResult.handled;
+    }
+    if (!shift && isDown) {
+      if (k == LogicalKeyboardKey.keyP || k == LogicalKeyboardKey.keyB) {
+        tool(ToolType.pen);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyH) {
+        tool(ToolType.highlighter);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyE) {
+        c.hasStrokeSelection ? _tapTool(c, ToolType.eraser, on: false) : tool(ToolType.eraser);
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyL) {
         c.selectMode(InputMode.select);
         _closePanel();
-      }),
-      const SingleActivator(LogicalKeyboardKey.keyT): guard(() {
+        return KeyEventResult.handled;
+      }
+      if (k == LogicalKeyboardKey.keyT) {
         c.selectMode(InputMode.text);
         _closePanel();
-      }),
-      const SingleActivator(LogicalKeyboardKey.delete): guard(c.deleteSelection),
-      const SingleActivator(LogicalKeyboardKey.backspace): guard(c.deleteSelection),
-      const SingleActivator(LogicalKeyboardKey.keyD, control: true): guard(c.duplicateSelection),
-      const SingleActivator(LogicalKeyboardKey.escape): guard(c.clearStrokeSelection),
-      const SingleActivator(LogicalKeyboardKey.equal, control: true): guard(() => _zoomBy(1.25)),
-      const SingleActivator(LogicalKeyboardKey.add, control: true): guard(() => _zoomBy(1.25)),
-      const SingleActivator(LogicalKeyboardKey.numpadAdd, control: true): guard(() => _zoomBy(1.25)),
-      const SingleActivator(LogicalKeyboardKey.minus, control: true): guard(() => _zoomBy(1 / 1.25)),
-      const SingleActivator(LogicalKeyboardKey.numpadSubtract, control: true): guard(() => _zoomBy(1 / 1.25)),
-      const SingleActivator(LogicalKeyboardKey.digit0, control: true): guard(_zoomFit),
-      const SingleActivator(LogicalKeyboardKey.pageDown): guard(() => _turn(1)),
-      const SingleActivator(LogicalKeyboardKey.pageUp): guard(() => _turn(-1)),
-    };
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Future<void> _paste(DrawingController c) async {
+    if (DrawingController.hasClipboard) {
+      c.paste();
+      return;
+    }
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (!mounted || text == null || text.trim().isEmpty || !c.canDrawOnActiveLayer) return;
+    final base = _lastTextStyle ??
+        const TextItem(id: '', x: 0, y: 0, text: '', font: 'Dancing Script', size: 40);
+    final pos = _visibleCenter;
+    final item = TextItem(
+      id: DrawingController.newItemId(),
+      x: pos.dx,
+      y: pos.dy,
+      text: text,
+      font: base.font,
+      size: base.size,
+      color: base.color,
+      bold: base.bold,
+      italic: base.italic,
+      underline: base.underline,
+      strike: base.strike,
+      align: base.align,
+      lineHeight: base.lineHeight,
+      background: base.background,
+      width: (c.drawing.width - 80).clamp(200.0, 700.0),
+    );
+    c.addItem(item);
+    c.selectMode(InputMode.select);
+    c.selectItem(item.id);
   }
 
   // ----------------------------------------------------- Letra a mano
@@ -2636,6 +2767,7 @@ class _DrawingScreenState extends ConsumerState<DrawingScreen> with SingleTicker
     final done = item.copyWith(text: text);
     setState(() => _editing = null);
     _editFocus.unfocus();
+    _canvasFocus.requestFocus();
     if (text.trim().isEmpty) {
       if (!_editingIsNew) ctl.removeItem(item.id);
       return;

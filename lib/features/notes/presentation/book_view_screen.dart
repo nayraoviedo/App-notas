@@ -258,43 +258,63 @@ class _BookViewScreenState extends ConsumerState<BookViewScreen> with SingleTick
       ),
       body: pages.isEmpty
           ? const Center(child: Text('Esta nota todavía no tiene hojas.'))
-          : CallbackShortcuts(
-              bindings: {
-                const SingleActivator(LogicalKeyboardKey.arrowRight): () => _step(1),
-                const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _step(-1),
-                const SingleActivator(LogicalKeyboardKey.pageDown): () => _step(1),
-                const SingleActivator(LogicalKeyboardKey.pageUp): () => _step(-1),
-                const SingleActivator(LogicalKeyboardKey.home): () => _animateTo(0),
-                const SingleActivator(LogicalKeyboardKey.end): () => _animateTo((_units.length - 1).toDouble()),
+          : Focus(
+              autofocus: true,
+              onKeyEvent: (_, event) {
+                if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+                if (FocusManager.instance.primaryFocus?.context
+                        ?.findAncestorWidgetOfExactType<EditableText>() !=
+                    null) {
+                  return KeyEventResult.ignored;
+                }
+                final keys = HardwareKeyboard.instance;
+                if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) {
+                  return KeyEventResult.ignored;
+                }
+                final k = event.logicalKey;
+                if (k == LogicalKeyboardKey.arrowRight || k == LogicalKeyboardKey.pageDown) {
+                  _step(1);
+                  return KeyEventResult.handled;
+                }
+                if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.pageUp) {
+                  _step(-1);
+                  return KeyEventResult.handled;
+                }
+                if (k == LogicalKeyboardKey.home) {
+                  _animateTo(0);
+                  return KeyEventResult.handled;
+                }
+                if (k == LogicalKeyboardKey.end) {
+                  _animateTo((_units.length - 1).toDouble());
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
               },
-              child: Focus(
-                autofocus: true,
-                child: SafeArea(
-                  top: false,
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 4, 0, 0),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(child: _binder(pages, spread)),
-                              _SideTabs(
-                                pages: pages,
-                                drawings: drawings,
-                                current: _current,
-                                onTap: _goTo,
-                                onLongPress: _editTab,
-                              ),
-                            ],
-                          ),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 0, 0),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(child: _binder(pages, spread)),
+                            _SideTabs(
+                              pages: pages,
+                              drawings: drawings,
+                              current: _current,
+                              onTap: _goTo,
+                              onLongPress: _editTab,
+                            ),
+                          ],
                         ),
                       ),
-                      _thumbStrip(pages),
-                      _bottomBar(pages),
-                    ],
-                  ),
+                    ),
+                    _thumbStrip(pages),
+                    _bottomBar(pages),
+                  ],
                 ),
               ),
             ),

@@ -712,6 +712,146 @@ class DrawingController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Quita cualquier selección (del lazo o de un objeto suelto).
+  void clearSelection() {
+    if (!hasStrokeSelection && lasso == null && selectedItemId == null) return;
+    selectedStrokes = {};
+    selectedItems = {};
+    lasso = null;
+    selectedItemId = null;
+    notifyListeners();
+  }
+
+  /// Selecciona todos los trazos y objetos de la capa activa.
+  bool selectAll() {
+    if (!canDrawOnActiveLayer) return false;
+    final layer = activeLayer;
+    if (layer.strokes.isEmpty && layer.items.isEmpty) return false;
+    mode = InputMode.select;
+    lasso = null;
+    selectedItemId = null;
+    selectedStrokes = {for (var k = 0; k < layer.strokes.length; k++) k};
+    selectedItems = {for (final it in layer.items) it.id};
+    notifyListeners();
+    return true;
+  }
+
+  static List<Stroke> _clipStrokes = const [];
+  static List<CanvasItem> _clipItems = const [];
+  static int _pasteCount = 0;
+
+  static bool get hasClipboard => _clipStrokes.isNotEmpty || _clipItems.isNotEmpty;
+
+  @visibleForTesting
+  static void clearClipboard() {
+    _clipStrokes = const [];
+    _clipItems = const [];
+    _pasteCount = 0;
+  }
+
+  bool _canEditItemLayer(String id) {
+    final found = findItem(id);
+    if (found == null || readOnly) return false;
+    final layer = _drawing.layers[found.$1];
+    return layer.visible && !layer.locked;
+  }
+
+  /// Copia al portapapeles de la hoja lo seleccionado (lazo u objeto suelto).
+  bool copySelection() {
+    if (hasStrokeSelection) {
+      final strokes = [
+        for (final k in selectedStrokes)
+          if (k < activeLayer.strokes.length) _copyStroke(activeLayer.strokes[k]),
+      ];
+      final items = [for (final it in _selItems) _cloneItem(it)];
+      if (strokes.isEmpty && items.isEmpty) return false;
+      _clipStrokes = strokes;
+      _clipItems = items;
+      _pasteCount = 0;
+      return true;
+    }
+    final id = selectedItemId;
+    final item = findItem(id)?.$2;
+    if (item == null) return false;
+    _clipStrokes = const [];
+    _clipItems = [_cloneItem(item)];
+    _pasteCount = 0;
+    return true;
+  }
+
+  /// Corta lo seleccionado (copia y borra en un paso deshacible).
+  bool cutSelection() {
+    if (hasStrokeSelection) {
+      if (!canDrawOnActiveLayer) return false;
+    } else if (selectedItemId != null) {
+      if (!_canEditItemLayer(selectedItemId!)) return false;
+    } else {
+      return false;
+    }
+    if (!copySelection()) return false;
+    return deleteAnySelection();
+  }
+
+  /// Pega en la hoja lo copiado o cortado (con un pequeño desplazamiento).
+  bool paste() {
+    if (!hasClipboard || readOnly) return false;
+    var li = activeLayerIndex;
+    if (!canDrawOnActiveLayer) {
+      li = _drawing.layers.indexWhere((l) => l.visible && !l.locked);
+      if (li < 0) return false;
+    }
+    _pasteCount++;
+    final step = 24.0 * _pasteCount;
+    var delta = Offset(step, step);
+    if (!_drawing.infinite) {
+      Rect? r;
+      for (final s in _clipStrokes) {
+        final b = s.bounds.shift(delta);
+        r = r == null ? b : r.expandToInclude(b);
+      }
+      for (final it in _clipItems) {
+        final b = itemRect(it).shift(delta);
+        r = r == null ? b : r.expandToInclude(b);
+      }
+      if (r != null) {
+        double fit(double lo, double hi, double max) {
+          if (hi - lo >= max) return -lo + (max - (hi - lo)) / 2;
+          if (lo < 0) return -lo;
+          if (hi > max) return max - hi;
+          return 0;
+        }
+        delta += Offset(fit(r.left, r.right, _drawing.width), fit(r.top, r.bottom, _drawing.height));
+      }
+    }
+    final strokes = [for (final s in _clipStrokes) _copyStroke(s, delta: delta)];
+    final items = [
+      for (final it in _clipItems) _cloneItem(it).moved(x: it.x + delta.dx, y: it.y + delta.dy),
+    ];
+    if (strokes.isEmpty && items.isEmpty) return false;
+    _commit(() {
+      _active = li;
+      mode = InputMode.select;
+      lasso = null;
+      final layers = [..._drawing.layers];
+      final start = layers[li].strokes.length;
+      layers[li] = layers[li].copyWith(
+        strokes: [...layers[li].strokes, ...strokes],
+        items: [...layers[li].items, ...items],
+      );
+      _drawing = _drawing.copyWith(layers: layers);
+      if (strokes.isEmpty && items.length == 1) {
+        selectedStrokes = {};
+        selectedItems = {};
+        selectedItemId = items.single.id;
+      } else {
+        selectedItemId = null;
+        selectedStrokes = {for (var k = 0; k < strokes.length; k++) start + k};
+        selectedItems = {for (final it in items) it.id};
+      }
+    });
+    return true;
+  }
+
   Stroke _copyStroke(Stroke s, {Offset delta = Offset.zero, int? color}) => Stroke(
         tool: s.tool,
         color: color ?? s.color,
@@ -766,6 +906,19 @@ class DrawingController extends ChangeNotifier {
 
   void deleteSelection() => _removeSelection(undoable: true);
 
+  /// Borra lo que esté seleccionado: lazo (trazos/objetos) o un objeto suelto.
+  bool deleteAnySelection() {
+    if (hasStrokeSelection) {
+      if (!canDrawOnActiveLayer) return false;
+      _removeSelection(undoable: true);
+      return true;
+    }
+    final id = selectedItemId;
+    if (id == null || !_canEditItemLayer(id)) return false;
+    removeItem(id);
+    return true;
+  }
+
   void _removeSelection({required bool undoable}) {
     if (!hasStrokeSelection || !canDrawOnActiveLayer) return;
     void apply() {
@@ -791,6 +944,17 @@ class DrawingController extends ChangeNotifier {
       apply();
       _changed();
     }
+  }
+
+  /// Duplica lo que esté seleccionado: lazo o un objeto suelto.
+  void duplicateAnySelection() {
+    if (hasStrokeSelection) {
+      duplicateSelection();
+      return;
+    }
+    final id = selectedItemId;
+    if (id == null || !_canEditItemLayer(id)) return;
+    duplicateItem(id);
   }
 
   void duplicateSelection() {
